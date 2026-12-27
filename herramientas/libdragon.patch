@@ -1,0 +1,87 @@
+diff --git a/include/rdpq_constants.h b/include/rdpq_constants.h
+index 5c88ead..b4c35d7 100644
+--- a/include/rdpq_constants.h
++++ b/include/rdpq_constants.h
+@@ -10,7 +10,7 @@
+ #define RDPQ_ADDRESS_TABLE_SIZE 16
+ 
+ /** @brief RDPQ dynamic buffer size */
+-#define RDPQ_DYNAMIC_BUFFER_SIZE (1024 * 64)
++#define RDPQ_DYNAMIC_BUFFER_SIZE (1024 * 128)
+ 
+ /** @brief Asserted if #rdpq_mode_blender was called in fill/copy mode */
+ #define RDPQ_ASSERT_FILLCOPY_BLENDING  0xC003
+diff --git a/include/rspq_constants.h b/include/rspq_constants.h
+index b8231cd..0eba86d 100644
+--- a/include/rspq_constants.h
++++ b/include/rspq_constants.h
+@@ -10,8 +10,8 @@
+ #define RSPQ_DEBUG                     1       ///< Enable RSPQ debug mode
+ #define RSPQ_PROFILE                   0       ///< Enable RSPQ profiling
+ 
+-#define RSPQ_DRAM_LOWPRI_BUFFER_SIZE   0x200   ///< Size of each RSPQ RDRAM buffer for lowpri queue (in 32-bit words)
+-#define RSPQ_DRAM_HIGHPRI_BUFFER_SIZE  0x200   ///< Size of each RSPQ RDRAM buffer for highpri queue (in 32-bit words)
++#define RSPQ_DRAM_LOWPRI_BUFFER_SIZE   0x4000   ///< Size of each RSPQ RDRAM buffer for lowpri queue (in 32-bit words)
++#define RSPQ_DRAM_HIGHPRI_BUFFER_SIZE  0x800   ///< Size of each RSPQ RDRAM buffer for highpri queue (in 32-bit words)
+ 
+ #define RSPQ_DMEM_BUFFER_SIZE          0x100   ///< Size of the RSPQ DMEM buffer (in bytes)
+ 
+diff --git a/src/rsp.c b/src/rsp.c
+index ed2d57d..5e09028 100644
+--- a/src/rsp.c
++++ b/src/rsp.c
+@@ -187,19 +187,19 @@ void __rsp_check_assert(const char *file, int line, const char *func)
+     if (!(*SP_STATUS & (SP_STATUS_HALTED | SP_STATUS_BROKE)))
+         return;
+ 
+-    // We need to check if the RSP has reached the assert loop. We do
+-    // this by inspecting IMEM, which cannot be done while a DMA is in
+-    // progress. Since this is a best-effort fast-path to a RSP crash,
+-    // we can simply punt if a DMA is in progress.
+-    // TODO: figure out a better way to know the PC address of the RSP
+-    // assert loop.
+-    if (*SP_STATUS & (SP_STATUS_DMA_BUSY | SP_STATUS_IO_BUSY))
+-        return;
+-
+-    // Detect infinite break loop
+-    if (SP_IMEM[(*SP_PC >> 2) + 1] == 0x00BA000D) {
+-        __rsp_crash(file, line, func, NULL);
++    // (Hornetona 64) La comprobacion va con las interrupciones cerradas: si una interrupcion (el sonido, por la cola
++    // urgente) despierta al RSP entre la lectura del estado y la del PC o la IMEM, se lee cualquier cosa y sale un
++    // fallo que no existe. Cerradas, un RSP parado sigue parado, y se mira otra vez que lo este.
++    disable_interrupts();
++    MEMORY_BARRIER();
++    bool mal = false; uint32_t st = *SP_STATUS;
++    if ((st & SP_STATUS_HALTED) && !(st & (SP_STATUS_DMA_BUSY | SP_STATUS_DMA_FULL | SP_STATUS_IO_BUSY))) {
++        uint32_t pc = *SP_PC & 0xFFC;
++        // Detect infinite break loop
++        mal = SP_IMEM[((pc >> 2) + 1) & 0x3FF] == 0x00BA000D && (*SP_STATUS & SP_STATUS_HALTED) && (*SP_PC & 0xFFC) == pc;
+     }
++    enable_interrupts();
++    if (mal) __rsp_crash(file, line, func, NULL);
+ }
+ /// @endcond
+ #endif /* NDEBUG */
+@@ -283,6 +283,9 @@ void __rsp_crash(const char *file, int line, const char *func, const char *msg,
+     // Write the PC now so it doesn't get overwritten by the DMA
+     state.pc = pc;
+ 
++    // (Hornetona 64) el juego suelta memoria grande para que quepa la pantalla de error
++    extern void __rsp_crash_libera(void) __attribute__((weak));
++    if (__rsp_crash_libera) __rsp_crash_libera();
+     // Initialize the console
+     console_init();
+     console_set_debug(true);
+diff --git a/src/rspq/rspq.c b/src/rspq/rspq.c
+index fcf358c..ae9cd9a 100644
+--- a/src/rspq/rspq.c
++++ b/src/rspq/rspq.c
+@@ -1709,6 +1709,8 @@ void rspq_syncpoint_wait(rspq_syncpoint_t sync_id)
+  */ 
+ bool __rspq_deferred_poll(void)
+ {
++    // (Rolling 64) la cola urgente se llena desde una interrupcion: no tocar la lista, el juego puede estar a medias con ella.
++    if (rspq_ctx == &highpri) return false;
+     rspq_deferred_call_t *prev = NULL, *cur =  defcalls_head;
+     while (cur != NULL) {
+         rspq_deferred_call_t *next = cur->next;

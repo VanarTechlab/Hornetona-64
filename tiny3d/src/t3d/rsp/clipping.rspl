@@ -1,0 +1,378 @@
+// CLIP_BUFFER_TMP and CLIP_BUFFER_RESULT differ only in this bit (checked by a static_assert in t3d.c)
+#define CLIP_BUFFER_XOR 0x100
+#define CLIP_BUFFER_SIZE 252 // 7 * TRI_SIZE
+// polygons up to this size (4 vertices) lie above the second RDP command slot (static_assert in t3d.c)
+#define CLIP_FAN_ASYNC_MAX_SIZE 145
+
+// force specific order, 'clipTriangle' must be first
+function clipTriangle(u32<$t0> arraySize, u32<$a0> ptrVertA, u32<$a1> ptrVertB, u32<$a2> ptrVertC, u32<$t4> clipMask);
+
+/**
+ * Calculates the intersection point against a clipping plane.
+ * ---- Output ----
+ * @param resPosUV    new point / UV (in .xyzw / .XY)
+ * @param resColor    new color (in .xyzw)
+ * @param newClipCode new clip-code for the interpolated-point (only if 'remainingPlanes' != 0)
+ *
+ * ---- Input ----
+ * @param planeNorm       current plane normal, already shifted & scaled (in .xyzw and .XYZW)
+ * @param remainingPlanes planes still to be processed after this one, if zero no clip-code is computed
+ *
+ * @param posBase   base point inside the frustum
+ * @param colorBase base color inside the frustum
+ * @param pos       position/UV to be clipped
+ * @param color     color to be clipped
+ */
+macro intersection(
+  vec32 resPosUV, vec16 resColor, u32 newClipCode,
+  vec32 planeNorm, u32 remainingPlanes,
+  vec32 posBase, vec16 colorBase,
+  vec32 pos, vec16 color
+) {
+  {
+    vec32 posUVDiff;
+    vec32 vpos;
+    vec16 colorDiff;
+
+    // contains last clip-code for current plane
+    // when set, switch points for interpolation to have consistent results
+    // if not done, it will result in tiny sub-pixel gaps between edges
+    if(newClipCode)
+    {
+      posUVDiff = posBase - pos;
+      vpos = pos;
+      vpos.XYZW = posBase.xyzw;
+      colorDiff = colorBase - color;
+    } else {
+      posUVDiff = pos - posBase;
+      vpos = posBase;
+      vpos.XYZW = pos.xyzw;
+      colorDiff = color - colorBase;
+    }
+
+    vec32 dot = dotXYZW(vpos, planeNorm);
+    vec32 fac = dot - dot.X;
+
+    fac.x = invert_half(fac).x;
+    fac += fac;
+    fac *= dot.x;
+
+    s16 facX = fac:sint.x;
+    if(facX != 0) {
+      // From now on we only need the fractional part.
+      // Prevent overflow (>1.0) by checking the integer part
+      // and then clamping the fraction if it's not in 0<=x<1.
+      fac:ufract = fac:sint < 1 ? fac:ufract : normScaleWInv:ufract.w; // <- contains 0.9999
+      fac:ufract = fac:sint >= 0 ? fac:ufract : VZERO;
+    }
+
+    colorDiff:sfract *= fac:sfract.x;
+
+    if(newClipCode) {
+      // @TODO: add auto opt. for this in RSPL
+      dot = posUVDiff * fac:ufract.x;
+      resPosUV = pos +* 1; // abuse add-mul to add diff onto pos.
+      resColor:uint = color + colorDiff;
+    } else {
+      dot = posUVDiff * fac:ufract.x;
+      resPosUV = posBase +* 1;
+      resColor:uint = colorBase + colorDiff;
+    }
+  }
+
+  // the clip-code is only consumed by later planes, skip it on the last one
+  if(remainingPlanes)
+  {
+    // x/y are pre-divided by the guard-band factor (see T3DCmd_VertLoad), so W is the bound
+    vec32 clipBase = resPosUV * normScaleWInv:ufract;
+
+    clipBase.z = clipBase.w;
+    newClipCode = clip(clipBase, resPosUV.w);
+    newClipCode = packClipCode(newClipCode);
+  }
+}
+
+/**
+ * Performs clipping on a 3D triangle.
+ * This implements the Sutherland-Hodgman algorithm:
+ * (See: https://en.wikipedia.org/wiki/Sutherland%E2%80%93Hodgman_algorithm)
+ *
+ * @param arraySize output size in bytes of the clipped triangle buffer
+ * @param ptrVertA vertex 0 of the tri. to be clipped
+ * @param ptrVertB vertex 1
+ * @param ptrVertC vertex 2
+ * @param clipMask OR of the 3 clip-codes (bits 8-12), as computed by the triangle code
+ */
+@Align(8)
+function clipTriangle(u32<$t0> arraySize, u16<$a0> ptrVertA, u16<$a1> ptrVertB, u16<$a2> ptrVertC, u32<$t4> clipMask)
+{
+  u8<$v0> faceCull; // stays across triangles, no need to load here
+  // u8<$sp> _unused;
+
+  arraySize = TRI_SIZE_3; // 3-verts by default
+
+  // Planes to process: bit 0/1 = -x/-y, bit 3/4 = +x/+y, as flagged by the vertex loop.
+  // Bit 2 (camera plane, w < 0) is never set: the four side planes meet at w = 0 and remove
+  // every point behind the camera on their own, the third plane is always skipped.
+  // Planes no vertex crosses are skipped, the polygon would pass through unchanged.
+  clipMask >>= 8;
+
+  // The buffers are filled from their END downwards, so we can double buffer RDP commands with <= 4 vertices.
+
+  u32 parity = 0x96696996; // mask of odd-even flags
+  parity >>= clipMask;
+  parity &= 1;
+  parity <<= 8;
+  u32 ptrBuff1 = CLIP_BUFFER_RESULT;
+  ptrBuff1 += CLIP_BUFFER_SIZE; // end of the buffer
+  ptrBuff1 -= parity; // odd: start in CLIP_BUFFER_TMP, even: in CLIP_BUFFER_RESULT
+  u32 ptrWrite = ptrBuff1;
+
+  // copy original verts into the first buffer (@TODO: avoid this somehow?)
+  {
+    copyClippingVertex(ptrWrite, ptrVertA);
+    copyClippingVertex(ptrWrite, ptrVertB);
+    copyClippingVertex(ptrWrite, ptrVertC);
+  }
+
+  u32 planePtr = CLIPPING_PLANES;
+  s32 planeIdx = 1;
+
+  {
+    // backup old tile-index which is stored in the clip-code
+    u8 oldClip = load(ptrVertA, VTX_ATTR_CLIPFLAGS);
+    store(oldClip, RSPQ_SCRATCH_MEM, 20);
+  }
+
+  vec16 normScaleWInv;
+  normScaleWInv.x = load(NORM_SCALE_W).w;
+  normScaleWInv = normScaleWInv.x;
+  normScaleWInv.w = 0xFFFF;
+  normScaleWInv.W = 0xFFFF;
+
+  // UVs are lerped as biased u16 values (ST ^ 0x8000) in the FRACTION lanes X/Y with the int lanes zero.
+  // With the s16 texcoords in the int lanes the 32-bit subtract saturates once two vertices are more
+  // than 1024 texels apart (vsub clamps the int half), which sheared textures on clipped triangles.
+  vec16 uvIntMask = VZERO - 1;
+  uvIntMask.XYZW = VZERO.xyzw;
+  vec16 uvBias = VZERO;
+  uvBias.X = 0x8000;
+  uvBias.Y = 0x8000;
+
+  // check 5 planes, we shift instead of incr. for direct clip-code checks
+  // the z-far plane is ignored
+  loop
+  {
+    u32 planeActive = clipMask & planeIdx;
+    if(planeActive)
+    {
+      clipMask ^= planeIdx; // planes remaining after this one
+
+      // load and transform current clipping plane (once per plane)
+      vec32 planeNorm:sint = load_vec_s8(planePtr);
+      planeNorm:sint.XYZW = planeNorm:sint.xyzw;
+      planeNorm:sfract = 0;
+      planeNorm >>= 8;
+      planeNorm *= normScaleWInv:ufract;
+
+      u32 ptrLast = ptrWrite; // last emitted vertex (lowest address)
+
+      vec16 lastColor   = load_vec_u8(ptrLast, VTX_ATTR_RGBA);
+      vec32 lastPosUV   = load(ptrLast, VTX_ATTR_CLIPPOSi).xyzw;
+      lastPosUV:sfract.XY = load(ptrLast, VTX_ATTR_ST).xy;
+      lastPosUV:sint &= uvIntMask; // UV int lanes must be zero (biased u16 lerp, see above)
+      lastPosUV:sfract ^= uvBias;
+      u8 lastClipCode   = load(ptrLast, VTX_ATTR_CLIPFLAGS);
+
+      undef ptrLast;
+
+      ptrBuff1 ^= CLIP_BUFFER_XOR; // ping-pong between the two buffers
+
+      ptrWrite = ptrBuff1;
+      u32 ptrRead = ptrBuff1 ^ CLIP_BUFFER_XOR;
+      u32 ptrReadEnd = ptrRead - arraySize;
+
+      // check all clipped points so far
+      loop
+      {
+        ptrRead -= TRI_SIZE;
+        vec32 currentPosUV   = load(ptrRead, VTX_ATTR_CLIPPOSi).xyzw;
+        currentPosUV:sfract.XY = load(ptrRead, VTX_ATTR_ST).xy;
+        currentPosUV:sint &= uvIntMask;
+        currentPosUV:sfract ^= uvBias;
+        vec16 currentColor   = load_vec_u8(ptrRead, VTX_ATTR_RGBA);
+
+        u8 clipCode = load(ptrRead, VTX_ATTR_CLIPFLAGS);
+
+        // check if the current and last point are contained in the clip-plane
+        u8 exclIntersect = clipCode ^ lastClipCode;
+        u8 isInsideCurr = ~clipCode;
+        exclIntersect &= planeIdx;
+        isInsideCurr &= planeIdx;
+
+        if(exclIntersect)
+        {
+          lastClipCode &= planeIdx;
+          intersection(
+            lastPosUV, lastColor, lastClipCode, // output
+            planeNorm, clipMask,
+            lastPosUV, lastColor, currentPosUV, currentColor);
+
+          emitClippedTri(ptrWrite, lastClipCode, lastPosUV, lastColor);
+        }
+
+        lastPosUV = currentPosUV;
+        lastClipCode = clipCode;
+        lastColor = currentColor;
+
+        if(isInsideCurr) {
+          emitClippedTri(ptrWrite, lastClipCode, lastPosUV, lastColor);
+        }
+
+      } while(ptrRead != ptrReadEnd)
+
+      arraySize = ptrBuff1 - ptrWrite;
+      if(arraySize == 0)goto CLIP_RETURN;
+    }
+
+    planeIdx <<= 1;
+    planePtr += 0x04;
+  } while(planeIdx != 0b100'000)
+
+  CLIP_END:
+
+  // Convert the whole polygon back into screen-space, two vertices at a time (lanes xyzw / XYZW).
+  // Same math as T3DCmd_VertLoad
+  {
+    u32 ptrConvA = ptrWrite; // lowest vertex of the final polygon
+
+    loop
+    {
+      u16 oldClipFlag = load(RSPQ_SCRATCH_MEM, 20);
+      u32 ptrConvB = ptrConvA + TRI_SIZE;
+      if(ptrConvB == ptrBuff1) {
+        ptrConvB = ptrConvA; // odd vertex count: convert the last vertex twice (writes the same values)
+      }
+
+      vec32 screenSize = load(SCREEN_SCALE).xyzwxyzw; // s16.16
+      vec16 screenOffset = load(SCREEN_OFFSET).xyzwxyzw;
+      vec16 normScaleW = load(NORM_SCALE_W).xyzwxyzw;
+
+      // write dummy clip-codes to avoid re-clipping
+      // we must set the 5 LSBs (clip codes), but preserve the 3 MSBs (tile index)
+      // the reject code (0xFF = never rejected) sits in the second byte
+      oldClipFlag = oldClipFlag & ((0b111'00000) << 8);
+      oldClipFlag |= 0xFF;
+
+      vec32 posClip = load(ptrConvA, VTX_ATTR_CLIPPOSi).xyzw;
+      posClip.XYZW = load(ptrConvB, VTX_ATTR_CLIPPOSi).xyzw;
+
+      vec32 invWRaw;
+      invWRaw.w = invert_half(posClip).w;
+      invWRaw.W = invert_half(posClip).W;
+
+      // one round of NR
+      vec32 invW;
+      invW:sfract = posClip * invWRaw.wwwwWWWW; // still x0.5 due to invert
+      vec16 nrD = normScaleW:ufract - invW:ufract.wwwwWWWW; // d = 1 - t, as 0xFFFF - t
+      invW = invWRaw + invWRaw;      // 2*y0 (lanes w/W)
+      invW *= nrD:ufract.zzzzZZZZ;   // -> 0.5/w (lane z = 0xFFFF, x/y hold 1/guard-band)
+      undef nrD;
+
+      store(invW.w, ptrConvA, VTX_ATTR_INVWi);
+      store(invW.W, ptrConvB, VTX_ATTR_INVWi);
+
+      // perspective division
+      invW = posClip * invW.wwwwWWWW;
+      posClip = invW * screenSize;
+      posClip:sint = screenOffset:sint +* 1;
+      undef invW;
+
+      store(posClip:sint.xy, ptrConvA, VTX_ATTR_XY);
+      store(posClip:sint.z, ptrConvA, VTX_ATTR_Z);
+      store(oldClipFlag, ptrConvA, VTX_ATTR_CLIPFLAGS);
+
+      store(posClip:sint.XY, ptrConvB, VTX_ATTR_XY);
+      store(posClip:sint.Z, ptrConvB, VTX_ATTR_Z);
+      store(oldClipFlag, ptrConvB, VTX_ATTR_CLIPFLAGS);
+
+      ptrConvA += TRI_SIZE_2;
+    } while(ptrConvA < ptrBuff1)
+  }
+
+  // draw clipped triangles as a triangle-fan around vertex 0 (the highest slot).
+  // With at most 4 vertices the polygon is above the second RDP command slot, so we can double-bufffer still
+  u32<$s4> ptrVert0 = ptrBuff1 - TRI_SIZE;
+  u32<$s6> ptrVertIn = ptrVert0;
+  u32<$s5> ptrVertInEnd = ptrWrite + TRI_SIZE; // second to last vertex
+  s32<$s0> fanWait = arraySize - CLIP_FAN_ASYNC_MAX_SIZE; // negative: at most 4 vertices
+
+  loop
+  {
+    ptrVertIn -= TRI_SIZE;
+
+    ptrVertA = ptrVert0;
+    ptrVertB = ptrVertIn;
+    ptrVertC = ptrVertIn - TRI_SIZE;
+
+    #ifdef DRAW_TRIS
+      RDPQ_Triangle_Send_Async(ptrVertA, ptrVertB, ptrVertC, faceCull);
+      if(fanWait >= 0) {
+        RDPQ_Triangle_Send_End();
+      }
+      RDPQ_Triangle_Clip:
+    #endif
+
+  } while(ptrVertIn != ptrVertInEnd)
+
+  undef ptrVert0; // $s4 is reused for the restored DMEM address
+  CLIP_RETURN:
+  
+  u16 tmp = load(CLIP_RA);
+  // restore old DMEM address for indices, this is expected to persist for tri-strips
+  s16<$s4> oldDMEM = load(RSPQ_SCRATCH_MEM, 18);
+  goto tmp;
+}
+
+/**
+ * Copies a vertex, only includes data relevant for clipping (buffer filled downwards).
+ * @param ptrDst DMEM address to copy to
+ * @param ptrSrc DMEM address to copy from
+ */
+macro copyClippingVertex(u32 ptrDst, u32 ptrSrc)
+{
+  ptrDst -= TRI_SIZE;
+  vec16 tmp1 = load(ptrSrc, 0x00).xyzw;
+  vec16 tmp2 = load(ptrSrc, 0x08).xyzw;
+  vec16 tmp3 = load(ptrSrc, 0x10).xyzw;
+  vec16 tmp4 = load(ptrSrc, 0x18).xyzw;
+
+  store(tmp1.xyzw, ptrDst, 0x00);
+  store(tmp2.xyzw, ptrDst, 0x08);
+  store(tmp3.xyzw, ptrDst, 0x10);
+  store(tmp4.xyzw, ptrDst, 0x18);
+}
+
+/**
+ * Emits a clipped triangle into the current clipping-buffer.
+ * Note: buffers are filled downwards, this moves the pointer back by TRI_SIZE first.
+ *
+ * @param ptrWrite destination buffer
+ * @param lastClipCode CC to save
+ * @param lastPosUV  pos + UV to save
+ * @param lastColor color to save
+ */
+macro emitClippedTri(u32 ptrWrite, u8 lastClipCode, vec32 lastPosUV, vec16 lastColor)
+{
+  ptrWrite -= TRI_SIZE;
+  @Barrier("uv") store_vec_u8(lastColor,  ptrWrite, VTX_ATTR_RGBA);
+  vec16 stOut = lastPosUV:sfract ^ uvBias; // back to s16
+  @Barrier("uv") store(stOut.XY, ptrWrite, VTX_ATTR_ST);
+
+  store(lastClipCode:u8,   ptrWrite, VTX_ATTR_CLIPFLAGS);
+  store(lastPosUV.xyzw,    ptrWrite, VTX_ATTR_CLIPPOSi);
+}
+
+// insert dummy commands to make the data section match
+command<0> Cmd_DummyStart(u32 vert0, u32 ptrVertB) {}
+command<12> Cmd_DummyEnd() {}

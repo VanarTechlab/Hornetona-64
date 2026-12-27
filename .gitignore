@@ -1,0 +1,12 @@
+# Datos del juego original y lo que se genera: nunca se suben
+datos/disco.bin
+datos/toc.bin
+datos/music.bin
+*.z64
+*.elf*
+*.exe
+*.syso
+*.chd
+*.cue
+build*/
+tiny3d/build/

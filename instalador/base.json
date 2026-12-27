@@ -1,0 +1,19 @@
+{
+ "Rom": 61587456,
+ "Sha": "ec9cc86384074afa10c19ccddc61d96d28cf006f2772e5259df815f48336a7ba",
+ "Disco": {
+  "Pos": 1105728,
+  "Largo": 8316928,
+  "Sha": "928354ec216690211dbf12c71105f5bcdd00c10bd27d1a3570b1f6350c3266dc"
+ },
+ "Toc": {
+  "Pos": 60345514,
+  "Largo": 800,
+  "Sha": "82b1f245a3c6404320e2d1d0ed841446db185d2bac52bfa8c12eea0608fe1bf8"
+ },
+ "Musica": {
+  "Pos": 9470614,
+  "Largo": 50874880,
+  "Sha": "2fa2e78636a05cdcbea1b155efa8140aa1a1ff990dbecfa1b1eb81b4d62f8355"
+ }
+}
