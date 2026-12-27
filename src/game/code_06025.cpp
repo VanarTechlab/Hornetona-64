@@ -1,5 +1,6 @@
 // 0x06025000-0x06025FFF: the key assignment (options and the mode select's checks).
 #include "game/functions.h"
+#include "mando.h"
 
 namespace spe::game {
 
@@ -85,22 +86,7 @@ const KeyPad kPad1{0xa9, 10, 0x06061170, 0x06060f2c, 0x06059094, 0x06058fbc, 0x0
 const KeyPad kPad2{0xa8, 8, 0x06061184, 0x0606107c, 0x060590a8, 0x0605900c, 0x06059074, 0x06059084,
                    0xc088, 0x8080, 0x4008, f_06025478, f_060263ec};
 
-int cell_at(std::uint32_t pair) {
-    return (int(G<byte>(pair + 1).get()) * 0x40 + int(G<byte>(pair).get())) * 2;
-}
-
-// A button's line: its label (record 0x06063750 + 8 x the longword labels[2i], bank 8, on table 4 x labels[2i + 1])
-// at its label cell, and the function `code`'s name (record 0x06063750 + 8 x code; bank 9 for 0xb4, none, else 8) at
-// its code cell.
-void button_line(const KeyPad& p, std::uint32_t i, std::uint32_t code) {
-    const std::uint32_t lab = p.labels + i * 8;
-    const int table = int(G<uint>(lab + 4).get() << 2);
-    const std::uint32_t rec = 0x06063750 + G<uint>(lab).get() * 8;
-    f_06028400(table, Ptr<short>(G<uint>(rec)), cell_at(p.label_cells + i * 2), int(G<uint>(rec + 4).get()) + 0x8000);
-    const int bank = code == 0xb4 ? 9 : 8;
-    const std::uint32_t name = 0x06063750 + code * 8;
-    f_06028400(table, Ptr<short>(G<uint>(name)), cell_at(p.code_cells + i * 2), bank * 0x1000 + int(G<uint>(name + 4).get()));
-}
+// (N64) Los letreros y sus lineas los pone mando.cpp, junto a los botones del mando de N64.
 
 // 0x06025224 / 0x06025478: the key assign screen for TYPE `type` (0..3 the fixed types A-D, 4 the edited one). The
 // help line at 0xc08 (state 0x06061198: 4 "PRESS START TO EXIT" with the arrow record 0x06063ce0 at 0xc3e; 5 "PRESS
@@ -118,19 +104,19 @@ void key_screen(const KeyPad& p, int type) {
         rec(0x06063ce0, 0xc3e, 0);
     } else {
         f_060284ae(8, 0xc08, 0x90, P<char>(state == 5 ? 0x060590e0 : 0x06059104));
-        rec(0x06063ce0, 0xc34, 0);
-        rec(0x06063ce0, 0xc4e, 0);
+        rec(0x06063ce0, 0xc2e, 0);
+        rec(0x06063ce0, 0xc48, 0);
     }
     f_060284ae(8, 0x2a4, 0x90, P<char>(0x06058f94 + std::uint32_t(type) * 8));
     rec(0x06063b78, 0x10, 0x6000);
     rec(0x06063b80, 0x2a0, 0x7000);
     rec(0x06063b88, 0x2b4, 0x7000);
     const std::uint32_t list = G<uint>(p.lists + std::uint32_t(type) * 4);
+    mando::borra();
     for (std::uint32_t i = 0; i < p.count; ++i) {
-        f_0601a3f4(ushort(i), short(p.kind));
         const std::uint32_t code = G<ushort>(list + i * 8 + 6);
         const std::uint8_t now = G<byte>(0x06061198);
-        if (code != 0xb4 || now == 4 || now == 5) button_line(p, i, code);
+        if (code != 0xb4 || now == 4 || now == 5) mando::letrero(int(i), type, int(code));
     }
 }
 
@@ -151,12 +137,9 @@ void key_edit(const KeyPad& p) {
     const std::uint32_t ecc = 0x06089ecc, ed0 = 0x06089ed0;
     if (G<byte>(0x06061199).get() == 0) {
         if (f_06035c2c(16, G<ushort>(0x06089ec6).get()) < 6) {
-            for (std::uint32_t i = 0; i < p.count; ++i) f_0601a3f4(ushort(i), short(p.kind));
+            mando::borra();
         } else {
-            for (std::uint32_t i = 0; i < p.count; ++i) {
-                f_0601a3f4(ushort(i), short(p.kind));
-                button_line(p, i, G<ushort>(p.buttons + i * 8 + 6));
-            }
+            for (std::uint32_t i = 0; i < p.count; ++i) mando::letrero(int(i), 4, G<ushort>(p.buttons + i * 8 + 6).get());
         }
         const std::uint16_t edge = G<ushort>(0x06063d9a);
         if (edge != 0 && (edge & p.moves) == 0) G<byte>(0x06061199) = 1;
@@ -210,10 +193,10 @@ void key_edit(const KeyPad& p) {
     }
     if (G<int>(ecc).get() < 0) return;
     if (f_06035c2c(16, G<ushort>(0x06089ec6).get()) < 6) {
-        f_0601a3f4(ushort(G<uint>(ecc).get()), short(p.kind));
+        mando::quita(G<int>(ecc).get(), 4, 0xb4);
         return;
     }
-    button_line(p, G<uint>(ecc), G<ushort>(function_record(G<uint>(ed0)) + 8));
+    mando::letrero(G<int>(ecc).get(), 4, G<ushort>(function_record(G<uint>(ed0)) + 8).get());
 }
 
 }  // namespace

@@ -55,6 +55,7 @@ static uint16_t marchas(uint16_t s, const joypad_buttons_t& b, int p) {
     auto& M = sat::machine().mem;
     const uint32_t o = p ? game::dos::kDos : M.r32(0x0607e944); if (!o || M.r16(o + 0x9c) == 0) return s;
     const uint16_t baja = M.r16(0x0608188a), sube = M.r16(0x06081888);
+    if (M.r8(0x0605d240) != 0) return s;  // solo en TYPE A: en los demas, cada marcha en el boton que dice Key Configuration
     if (int16_t(baja) <= 0 || !sube) return s;  // cuatro botones, uno por marcha: se deja como este elegido
     s &= ~0x0020; if (b.d_up) s |= 0x0020;
     s &= ~(baja | sube); if (!b.l) { if (b.c_up) s |= sube; else if (b.c_down) s |= baja; }  // L + C abajo es la vibracion

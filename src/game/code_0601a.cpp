@@ -2,6 +2,7 @@
 #include "game/functions.h"
 #include "game/options.h"
 #include "game/rate.h"
+#include "mando.h"
 
 namespace spe::game {
 
@@ -69,6 +70,7 @@ void f_0601a344() {
         f_06028400(4, Ptr<short>(G<uint>(0x06063c90)), 0, int(G<uint>(0x06063c94).get()));
     else
         f_06028400(4, Ptr<short>(G<uint>(0x06063c98)), 0, int(G<uint>(0x06063c9c).get()) + 0x1000);
+    mando::dibujo();  // (N64)
     f_06026ce0();
     G<byte>(0x06085ff2) = byte(G<byte>(0x06085ff2).get() + 1);
 }

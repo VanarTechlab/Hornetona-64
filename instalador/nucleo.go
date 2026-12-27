@@ -20,7 +20,7 @@ import (
 	"sync/atomic"
 )
 
-const version = "v1.0"
+const version = "v1.0.1"
 const nombreROM = "hornetona64.z64"
 
 var idioma = "es"

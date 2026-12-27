@@ -5,7 +5,7 @@
 Port gratuito y no oficial de **Daytona USA** (Sega Saturn) para **Nintendo 64**, por **Vanar** ([VanarTechlab](https://www.youtube.com/@VanarTechlab)).
 Basado en [Hornet](https://github.com/danisandoval/Hornet), de danisandoval.
 
-**Versión actual: 1.0** · [Descargar](https://github.com/VanarTechlab/Hornetona-64/releases) · [Página del proyecto](https://vanartechlab.pages.dev/hornetona64/) · [English](#english)
+**Versión actual: 1.0.1** · [Descargar](https://github.com/VanarTechlab/Hornetona-64/releases) · [Página del proyecto](https://vanartechlab.pages.dev/hornetona64/) · [English](#english)
 
 > **Este repositorio no incluye nada del juego.** Necesitas tu propio disco de Daytona USA (USA) de Sega Saturn: el instalador crea la ROM en tu PC a partir de él.
 
@@ -25,7 +25,7 @@ Basado en [Hornet](https://github.com/danisandoval/Hornet), de danisandoval.
 
 ## Cómo jugar
 
-1. Descarga y descomprime `Hornetona64_v1.0.zip` (en *Releases*).
+1. Descarga y descomprime `Hornetona64_v1.0.1.zip` (en *Releases*).
 2. Abre `Instalar Hornetona 64.exe` y elige la imagen de tu disco: un `.chd`, o un `.cue` con su `.bin`.
 3. Pulsa **CREAR LA ROM** y copia `hornetona64.z64` a tu cartucho flash, o ábrela en ares.
 
